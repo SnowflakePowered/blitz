@@ -6,7 +6,7 @@ mod form_controls;
 mod mask;
 
 use blitz_dom::CopyStyleGetters;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, TextPaintOptions};
-use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
+use crate::{CompositedLayer, CustomWidgetSceneMap, SELECTION_COLOR};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
@@ -46,6 +46,7 @@ use kurbo::{self, Affine, Insets, Point, Rect, Shape, Size, Stroke, Vec2};
 use peniko::{self, BlendMode, Fill, ImageData, ImageSampler};
 use style::computed_values::direction::T as Direction;
 use style::computed_values::isolation::T as Isolation;
+use style::values::specified::box_::WillChangeBits;
 use style::computed_values::position::T as Position;
 use style::values::generics::color::GenericColor;
 use taffy::Layout;
@@ -141,6 +142,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
+    /// The element whose subtree is being painted in its own space for a [`CompositedLayer`].
+    pub(crate) composited: Cell<Option<NodeId>>,
 }
 
 impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
@@ -199,6 +202,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
             custom_widget_scenes,
+            composited: Cell::new(None),
         }
     }
 
@@ -307,6 +311,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     }
 
     fn node_transform(&self, node: &Node, parent: Affine) -> Affine {
+        if self.composited.get() == Some(node.id) {
+            return parent;
+        }
         let location = node.final_layout().location;
         parent
             * Affine::translate(Vec2::new(location.x as f64, location.y as f64) * self.scale)
@@ -494,11 +501,50 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         }
 
         let effects = styles.get_effects();
-        let opacity = effects.opacity;
+        let composited = self.composited.get() == Some(node_id);
+        let opacity = if composited { 1.0 } else { effects.opacity };
         if opacity == 0.0 {
             return;
         }
         let has_opacity = opacity < 1.0;
+
+        if !composited
+            && styles
+                .get_box()
+                .will_change
+                .bits
+                .contains(WillChangeBits::TRANSFORM)
+        {
+            let transform = self.node_transform(node, parent_style_transform);
+            let size = node.final_layout().size;
+            let extent = node.scrollable_overflow().union(Rect::new(
+                0.0,
+                0.0,
+                f64::from(size.width) * self.scale,
+                f64::from(size.height) * self.scale,
+            ));
+            let screen_bbox = Affine::translate(Vec2::new(-self.initial_x, -self.initial_y))
+                * transform;
+            if !screen_bbox.transform_rect_bbox(extent).overlaps(clip_rect) {
+                return;
+            }
+            if let Ok(id) =
+                scene.try_register_custom_resource(Box::new(CompositedLayer {
+                node: node_id,
+                transform,
+                opacity,
+            }))
+            {
+                let everywhere = Rect::new(-1e9, -1e9, 1e9, 1e9);
+                let outer = self.composited.replace(Some(node_id));
+                scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &everywhere);
+                self.render_element(scene, node_id, Affine::IDENTITY, everywhere);
+                scene.pop_layer();
+                self.composited.set(outer);
+                scene.unregister_resource(id);
+                return;
+            }
+        }
 
         let clipped_axes = self.clipped_axes(node, &styles);
         let should_clip = clipped_axes.x || clipped_axes.y;
