@@ -533,6 +533,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 node: node_id,
                 transform,
                 opacity,
+                blend: convert_blend_mode(effects.mix_blend_mode),
             }))
             {
                 let everywhere = Rect::new(-1e9, -1e9, 1e9, 1e9);
@@ -670,7 +671,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         // Use the viewport in scene coordinates so outlines, shadows and overflowing
         // descendants are not clipped to the element's border box.
-        let blend = convert_blend_mode(effects.mix_blend_mode);
+        let blend = if composited {
+            BlendMode::default()
+        } else {
+            convert_blend_mode(effects.mix_blend_mode)
+        };
         let isolate = styles.get_box().isolation == Isolation::Isolate;
         let blend_layer_pushed = self.layer_manager.maybe_push_layer(
             scene,

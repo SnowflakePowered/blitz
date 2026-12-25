@@ -30,12 +30,13 @@ const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
 /// Offered to a scene through [`anyrender::RenderContext::try_register_custom_resource`] for
 /// each element with `will-change: transform`. A scene that accepts it receives the
 /// element's subtree painted in the element's own space and without the element's own
-/// opacity, between an unbounded clip layer and its pop, and maps that space to the
-/// enclosing one with `transform` and applies `opacity`.
+/// opacity and blend mode, between an unbounded clip layer and its pop, and maps that space
+/// to the enclosing one with `transform` and applies `opacity` and `blend`.
 pub struct CompositedLayer {
     pub node: NodeId,
     pub transform: kurbo::Affine,
     pub opacity: f32,
+    pub blend: peniko::BlendMode,
 }
 
 /// The default color for text selection highlights
