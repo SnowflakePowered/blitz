@@ -10,6 +10,7 @@ mod filters;
 mod gradient;
 mod kurbo_css;
 mod layers;
+mod projection;
 mod render;
 mod sizing;
 mod text;

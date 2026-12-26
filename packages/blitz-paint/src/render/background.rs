@@ -440,7 +440,7 @@ impl ElementCx<'_, '_> {
     fn is_transformed(&self) -> bool {
         let mut current = Some(self.node.id);
         while let Some(node) = current.and_then(|id| self.context.dom.get_node(id)) {
-            if node.transform().is_some() {
+            if node.is_transformed() {
                 return true;
             }
             current = node.parent;

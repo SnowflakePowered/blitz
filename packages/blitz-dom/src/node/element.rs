@@ -135,6 +135,8 @@ pub struct ElementData {
     /// Layout output state (`None` until layout first writes to this node).
     pub layout_data: Option<Box<LayoutData>>,
     pub transform: Option<Box<Affine>>,
+    /// Set instead of `transform` when the element is seen in perspective.
+    pub projection: Option<Box<crate::Projection>>,
 }
 
 /// Taffy layout output state (cache, layouts, scroll offset and overflow).
@@ -234,6 +236,8 @@ pub struct DocumentData {
     /// Layout output state (`None` until layout first writes to this node).
     pub layout_data: Option<Box<LayoutData>>,
     pub transform: Option<Box<Affine>>,
+    /// Set instead of `transform` when the element is seen in perspective.
+    pub projection: Option<Box<crate::Projection>>,
 }
 
 // Hand-written like `ElementData`'s, because `ElementSelectorFlags` does not
@@ -269,6 +273,7 @@ impl DocumentData {
             display_constructed_as: StyloDisplay::Block,
             layout_data: None,
             transform: None,
+            projection: None,
         }
     }
 }
@@ -348,6 +353,7 @@ impl Clone for ElementData {
             display_constructed_as: StyloDisplay::Block,
             layout_data: None,
             transform: None,
+            projection: None,
         }
     }
 }
@@ -463,6 +469,7 @@ impl ElementData {
             display_constructed_as: StyloDisplay::Block,
             layout_data: None,
             transform: None,
+            projection: None,
         };
         data.flush_is_focussable();
         data.flush_link_state();
