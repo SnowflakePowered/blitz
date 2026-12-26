@@ -11,13 +11,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::kurbo_css::CssBox;
+use crate::ProjectedLayer;
 use crate::blend::convert_blend_mode;
 use crate::color::{Color, ToColorColor};
 use crate::debug_overlay::render_debug_overlay;
 use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
-use crate::projection::ProjectedPainter;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, TextPaintOptions};
 use crate::{CompositedLayer, CustomWidgetSceneMap, SELECTION_COLOR};
@@ -212,7 +212,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     ///
     /// This assumes styles are resolved and layout is complete.
     /// Make sure you do those before trying to render
-    pub fn paint_scene(&self, scene: &mut impl PaintScene) {
+    pub fn paint_scene<S: PaintScene>(&self, scene: &mut S, project: fn(&mut S, ProjectedLayer)) {
         if self.dom.has_pending_critical_resources() {
             return;
         }
@@ -276,7 +276,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 })
         };
 
-        self.render_element(scene, root_id, root_transform, viewport_clip_rect);
+        self.render_element(scene, project, root_id, root_transform, viewport_clip_rect);
 
         // Render debug overlay
         if self.dom.devtools().highlight_hover {
@@ -479,9 +479,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
     ///
     /// Approaching rendering this way guarantees we have all the styles we need when rendering text with not having
     /// to traverse back to the parent for its styles, or needing to pass down styles
-    fn render_element(
+    fn render_element<S: PaintScene>(
         &self,
-        scene: &mut impl PaintScene,
+        scene: &mut S,
+        project: fn(&mut S, ProjectedLayer),
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
@@ -490,17 +491,18 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         let transform = self.node_transform(node, parent_style_transform);
         match node.projection().as_deref() {
             Some(projection) => {
-                self.render_projected(scene, node_id, transform * *projection, clip_rect)
+                self.render_projected(scene, project, node_id, transform * *projection, clip_rect)
             }
-            None => self.render_box(scene, node_id, transform, clip_rect),
+            None => self.render_box(scene, project, node_id, transform, clip_rect),
         }
     }
 
     /// Record an element transformed in three dimensions as if it were flat, then draw the
     /// recording as seen in perspective.
-    fn render_projected(
+    fn render_projected<S: PaintScene>(
         &self,
-        scene: &mut impl PaintScene,
+        scene: &mut S,
+        project: fn(&mut S, ProjectedLayer),
         node_id: NodeId,
         projection: Projection,
         clip_rect: Rect,
@@ -518,19 +520,30 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // Everything is potentially visible while recording, with room for shadows and outlines.
         let everything = overflow.inflate(self.width as f64, self.height as f64) - initial;
         let mut recorded = Scene::default();
-        self.render_box(&mut recorded, node_id, Affine::IDENTITY, everything);
-        ProjectedPainter {
+        self.render_box(
+            &mut recorded,
+            ProjectedLayer::paint,
+            node_id,
+            Affine::IDENTITY,
+            everything,
+        );
+        project(
             scene,
-            projection,
-            viewport: clip_rect + initial,
-        }
-        .paint(recorded);
+            ProjectedLayer {
+                node_id,
+                projection,
+                viewport: clip_rect + initial,
+                bounds: border_box.to_rect(),
+                scene: recorded,
+            },
+        );
     }
 
     /// Render an element whose border box is placed by `transform`.
-    fn render_box(
+    fn render_box<S: PaintScene>(
         &self,
-        scene: &mut impl PaintScene,
+        scene: &mut S,
+        project: fn(&mut S, ProjectedLayer),
         node_id: NodeId,
         transform: Affine,
         clip_rect: Rect,
@@ -596,7 +609,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 let everywhere = Rect::new(-1e9, -1e9, 1e9, 1e9);
                 let outer = self.composited.replace(Some(node_id));
                 scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &everywhere);
-                self.render_element(scene, node_id, Affine::IDENTITY, everywhere);
+                self.render_element(scene, project, node_id, Affine::IDENTITY, everywhere);
                 scene.pop_layer();
                 self.composited.set(outer);
                 scene.unregister_resource(id);
@@ -846,12 +859,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_svg(scene);
                                 #[cfg(feature = "custom-widget")]
                                 cx.draw_custom_widget(scene);
-                                cx.draw_sub_document(scene);
+                                cx.draw_sub_document(scene, project);
                                 cx.draw_input(scene);
                                 cx.draw_text_input_text(scene, content_position);
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                cx.draw_children(scene, project, cx.transform, child_clip_rect);
                             },
                         );
 
@@ -877,9 +890,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             .maybe_pop_layer(scene, css_clip_layer_pushed);
     }
 
-    fn render_node(
+    fn render_node<S: PaintScene>(
         &self,
-        scene: &mut impl PaintScene,
+        scene: &mut S,
+        project: fn(&mut S, ProjectedLayer),
         node_id: NodeId,
         parent_style_transform: Affine,
         clip_rect: Rect,
@@ -888,7 +902,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         match &node.data {
             NodeData::Element(_) | NodeData::AnonymousBlock(_) => {
-                self.render_element(scene, node_id, parent_style_transform, clip_rect)
+                self.render_element(scene, project, node_id, parent_style_transform, clip_rect)
             }
             NodeData::Text(TextNodeData { .. }) => {
                 // Text nodes should never be rendered directly
@@ -1325,9 +1339,10 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_children(
+    fn draw_children<S: PaintScene>(
         &self,
-        scene: &mut impl PaintScene,
+        scene: &mut S,
+        project: fn(&mut S, ProjectedLayer),
         parent_style_transform: Affine,
         clip_rect: Rect,
     ) {
@@ -1342,6 +1357,7 @@ impl ElementCx<'_, '_> {
                 };
                 self.render_node(
                     scene,
+                    project,
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
                     clip_rect,
@@ -1373,7 +1389,7 @@ impl ElementCx<'_, '_> {
                 } else {
                     parent_style_transform
                 };
-                self.render_node(scene, *child_id, child_transform, clip_rect);
+                self.render_node(scene, project, *child_id, child_transform, clip_rect);
             }
         }
 
@@ -1387,6 +1403,7 @@ impl ElementCx<'_, '_> {
                 };
                 self.render_node(
                     scene,
+                    project,
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
                     clip_rect,
@@ -1581,7 +1598,7 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_sub_document(&self, scene: &mut impl PaintScene) {
+    fn draw_sub_document<S: PaintScene>(&self, scene: &mut S, project: fn(&mut S, ProjectedLayer)) {
         if let Some(sub_doc) = self.element.sub_doc_data().map(|doc| doc.inner()) {
             let content_box = self.frame.content_box();
             let width = (content_box.width() * self.visual_zoom) as u32;
@@ -1601,7 +1618,7 @@ impl ElementCx<'_, '_> {
                 initial_y,
                 self.custom_widget_scenes,
             );
-            painter.paint_scene(scene);
+            painter.paint_scene(scene, project);
         }
     }
 

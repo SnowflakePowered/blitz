@@ -18,7 +18,7 @@ const FLATTEN_TOLERANCE: f64 = 0.1;
 /// and flattened: a 3x3 matrix mapping `(x, y, 1)` to homogeneous coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Projection {
-    rows: [[f64; 3]; 3],
+    pub rows: [[f64; 3]; 3],
 }
 
 impl From<Affine> for Projection {

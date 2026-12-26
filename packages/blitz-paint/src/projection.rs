@@ -1,6 +1,6 @@
 use anyrender::recording::{BoxShadowCommand, GlyphRunCommand, RenderCommand};
 use anyrender::{AntiAliasing, Glyph, Paint, PaintScene, Scene};
-use blitz_dom::Projection;
+use blitz_dom::{NodeId, Projection};
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Stroke, StrokeOpts};
 use peniko::{Extend, Fill, Gradient, GradientKind, Style, color::Srgb};
 use skrifa::{
@@ -8,6 +8,25 @@ use skrifa::{
     instance::{LocationRef, NormalizedCoord, Size},
     outline::{DrawSettings, OutlineGlyph, OutlinePen},
 };
+
+pub struct ProjectedLayer {
+    pub node_id: NodeId,
+    pub projection: Projection,
+    pub viewport: Rect,
+    pub bounds: Rect,
+    pub scene: Scene,
+}
+
+impl ProjectedLayer {
+    pub fn paint(target: &mut impl PaintScene, layer: Self) {
+        ProjectedPainter {
+            scene: target,
+            projection: layer.projection,
+            viewport: layer.viewport,
+        }
+        .paint(layer.scene);
+    }
+}
 
 const TOLERANCE: f64 = 0.1;
 

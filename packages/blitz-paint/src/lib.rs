@@ -20,6 +20,7 @@ use std::collections::HashMap;
 
 use anyrender::{PaintScene, Scene};
 use blitz_dom::{BaseDocument, NodeId, util::Color};
+pub use projection::ProjectedLayer;
 use render::BlitzDomPainter;
 
 const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
@@ -67,6 +68,29 @@ pub fn paint_scene(
     x_offset: u32,
     y_offset: u32,
 ) {
+    paint_scene_with_projections(
+        scene,
+        doc,
+        visual_zoom,
+        width,
+        height,
+        x_offset,
+        y_offset,
+        ProjectedLayer::paint,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint_scene_with_projections<S: PaintScene>(
+    scene: &mut S,
+    doc: &mut BaseDocument,
+    visual_zoom: f64,
+    width: u32,
+    height: u32,
+    x_offset: u32,
+    y_offset: u32,
+    project: fn(&mut S, ProjectedLayer),
+) {
     if visual_zoom <= 0.0 || !visual_zoom.is_finite() {
         return;
     }
@@ -89,7 +113,7 @@ pub fn paint_scene(
         y_offset as f64,
         &custom_widget_scenes,
     );
-    generator.paint_scene(scene);
+    generator.paint_scene(scene, project);
 
     // println!(
     //     "Rendered using {} clips (depth: {}) (wanted: {})",
