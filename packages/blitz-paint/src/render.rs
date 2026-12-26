@@ -791,14 +791,19 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 effect_layer_clip.x1 += filter_expansion_area.x1;
                 effect_layer_clip.y1 += filter_expansion_area.y1;
 
-                // Opacity/Filter layer if box has opacity or a filter.
-                // Clipped to border-box as it needs to include the background and borders.
+                // Opacity/Filter layer if box has opacity or a filter. Filters are clipped to
+                // the border-box they read; opacity alone leaves overflowing content visible.
+                let (effect_transform, effect_layer_clip) =
+                    match filter.is_some() || backdrop_filter.is_some() {
+                        true => (cx.transform, effect_layer_clip),
+                        false => (Affine::IDENTITY, self.page_clip()),
+                    };
                 self.layer_manager.maybe_with_layer(
                     scene,
                     has_opacity || filter.is_some() || backdrop_filter.is_some(),
                     BlendMode::default(),
                     opacity,
-                    cx.transform,
+                    effect_transform,
                     &effect_layer_clip,
                     filter,
                     backdrop_filter,
