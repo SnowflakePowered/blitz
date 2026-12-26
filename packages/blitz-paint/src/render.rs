@@ -328,6 +328,21 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         })
     }
 
+    /// The clip of a layer open to the whole page: the viewport, or everywhere inside a
+    /// composited layer, which is painted in its own space rather than the viewport's.
+    fn page_clip(&self) -> Rect {
+        if self.composited.get().is_some() {
+            Rect::new(-1e9, -1e9, 1e9, 1e9)
+        } else {
+            Rect::new(
+                self.initial_x,
+                self.initial_y,
+                self.initial_x + self.width as f64,
+                self.initial_y + self.height as f64,
+            )
+        }
+    }
+
     /// Paint an SVG image as its own isolated group, so blend modes inside the image
     /// composite with the image's own content rather than the page behind it.
     #[cfg(feature = "svg")]
@@ -344,12 +359,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             BlendMode::default(),
             1.0 - f32::EPSILON,
             Affine::IDENTITY,
-            &Rect::new(
-                self.initial_x,
-                self.initial_y,
-                self.initial_x + self.width as f64,
-                self.initial_y + self.height as f64,
-            ),
+            &self.page_clip(),
             None,
             None,
             |scene| anyrender_svg::render_svg_tree(scene, tree, transform),
