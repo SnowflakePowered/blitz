@@ -1,8 +1,8 @@
 use anyrender::recording::{BoxShadowCommand, GlyphRunCommand, RenderCommand};
 use anyrender::{AntiAliasing, Glyph, Paint, PaintScene, Scene};
 use blitz_dom::Projection;
-use kurbo::{Affine, BezPath, Point, Rect, Shape, Stroke, StrokeOpts, Vec2};
-use peniko::{Fill, GradientKind, Style};
+use kurbo::{Affine, BezPath, Point, Rect, Shape, Stroke, StrokeOpts};
+use peniko::{Extend, Fill, Gradient, GradientKind, Style, color::Srgb};
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
     instance::{LocationRef, NormalizedCoord, Size},
@@ -19,6 +19,9 @@ const IMAGE_ERROR: f64 = 0.75;
 
 /// How far a tile of a linear gradient may stray, as a fraction of the gradient's length.
 const GRADIENT_ERROR: f64 = 0.004;
+
+/// How far the color of a tile of a linear gradient may stray, in premultiplied units.
+const COLOR_ERROR: f64 = 1.0 / 255.0;
 
 /// Draws recorded commands as seen through a [`Projection`].
 ///
@@ -148,29 +151,72 @@ impl<S: PaintScene> ProjectedPainter<'_, S> {
     }
 
     /// Whether painting `brush` under `affine` puts it where the projection does, at every
-    /// corner of the tile.
+    /// corner of the tile. A linear gradient fits when each corner's color is off by less
+    /// than [`COLOR_ERROR`] or its place along the gradient by less than [`GRADIENT_ERROR`].
     fn tile_fits(tile: Rect, brush: &Paint, affine: Affine, unproject: &Projection) -> bool {
         let inverse = affine.inverse();
-        [
+        let corners = [
             Point::new(tile.x0, tile.y0),
             Point::new(tile.x1, tile.y0),
             Point::new(tile.x0, tile.y1),
             Point::new(tile.x1, tile.y1),
-        ]
-        .into_iter()
-        .all(|corner| {
-            let Some(exact) = unproject.project(corner) else {
-                return false;
-            };
-            let error: Vec2 = exact - inverse * corner;
-            if let Paint::Gradient(gradient) = brush
-                && let GradientKind::Linear(line) = &gradient.kind
-            {
-                let line = line.end - line.start;
-                return error.dot(line).abs() <= GRADIENT_ERROR * line.hypot2();
-            }
-            (affine * exact - corner).hypot() <= IMAGE_ERROR
+        ];
+        let Some(exact) = corners
+            .map(|corner| unproject.project(corner))
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let linear = match brush {
+            Paint::Gradient(gradient) => match &gradient.kind {
+                GradientKind::Linear(line) => Some((gradient, line)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((gradient, line)) = linear else {
+            return corners
+                .iter()
+                .zip(&exact)
+                .all(|(corner, exact)| (affine * *exact - *corner).hypot() <= IMAGE_ERROR);
+        };
+        let axis = line.end - line.start;
+        let along = |point: Point| (point - line.start).dot(axis) / axis.hypot2();
+        let (low, high) = exact
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), point| {
+                (low.min(along(*point)), high.max(along(*point)))
+            });
+        let steepest = Self::steepest(gradient, low, high);
+        corners.iter().zip(&exact).all(|(corner, exact)| {
+            let error = (along(*exact) - along(inverse * *corner)).abs();
+            error <= GRADIENT_ERROR || error * steepest <= COLOR_ERROR
         })
+    }
+
+    /// The fastest a gradient's premultiplied color changes per unit along it, between the
+    /// places `low` and `high`.
+    fn steepest(gradient: &Gradient, low: f64, high: f64) -> f64 {
+        let (low, high) = match gradient.extend {
+            Extend::Pad => (low.clamp(0.0, 1.0), high.clamp(0.0, 1.0)),
+            _ => (0.0, 1.0),
+        };
+        gradient
+            .stops
+            .windows(2)
+            .filter(|pair| f64::from(pair[1].offset) >= low && f64::from(pair[0].offset) <= high)
+            .map(|pair| {
+                let [from, to] = [pair[0], pair[1]]
+                    .map(|stop| stop.color.to_alpha_color::<Srgb>().premultiply().components);
+                let change = from
+                    .iter()
+                    .zip(to)
+                    .map(|(from, to)| (to - from).abs())
+                    .fold(0.0f32, f32::max);
+                f64::from(change) / f64::from(pair[1].offset - pair[0].offset)
+            })
+            .fold(0.0, f64::max)
     }
 
     /// Halve the longer side of a tile, on a whole pixel so that no seam shows.
