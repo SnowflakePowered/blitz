@@ -17,6 +17,7 @@ use crate::debug_overlay::render_debug_overlay;
 use crate::filters::convert_filters;
 use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
+use crate::projection::ProjectedPainter;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, TextPaintOptions};
 use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
@@ -25,7 +26,7 @@ use blitz_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
     TextNodeData,
 };
-use blitz_dom::{BaseDocument, ElementData, Node, NodeId, local_name};
+use blitz_dom::{BaseDocument, ElementData, Node, NodeId, Projection, local_name};
 use blitz_traits::devtools::DevtoolSettings;
 use blitz_traits::events::Point as BlitzPoint;
 
@@ -460,6 +461,55 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         clip_rect: Rect,
     ) {
         let node = &self.dom.as_ref().tree()[node_id];
+        let transform = self.node_transform(node, parent_style_transform);
+        match node.projection().as_deref() {
+            Some(projection) => {
+                self.render_projected(scene, node_id, transform * *projection, clip_rect)
+            }
+            None => self.render_box(scene, node_id, transform, clip_rect),
+        }
+    }
+
+    /// Record an element transformed in three dimensions as if it were flat, then draw the
+    /// recording as seen in perspective.
+    fn render_projected(
+        &self,
+        scene: &mut impl PaintScene,
+        node_id: NodeId,
+        projection: Projection,
+        clip_rect: Rect,
+    ) {
+        let node = &self.dom.as_ref().tree()[node_id];
+        let size = node.final_layout().size;
+        let border_box = Size::new(size.width as f64, size.height as f64) * self.scale;
+        let overflow = node.scrollable_overflow().union(border_box.to_rect());
+        let initial = Vec2::new(self.initial_x, self.initial_y);
+        let seen = projection.project_rect_bbox(overflow) - initial;
+        if projection.inverse().is_none() || !seen.overlaps(clip_rect) {
+            return;
+        }
+
+        // Everything is potentially visible while recording, with room for shadows and outlines.
+        let everything = overflow.inflate(self.width as f64, self.height as f64) - initial;
+        let mut recorded = Scene::default();
+        self.render_box(&mut recorded, node_id, Affine::IDENTITY, everything);
+        ProjectedPainter {
+            scene,
+            projection,
+            viewport: clip_rect + initial,
+        }
+        .paint(recorded);
+    }
+
+    /// Render an element whose border box is placed by `transform`.
+    fn render_box(
+        &self,
+        scene: &mut impl PaintScene,
+        node_id: NodeId,
+        transform: Affine,
+        clip_rect: Rect,
+    ) {
+        let node = &self.dom.as_ref().tree()[node_id];
 
         // Only draw elements with a style
         let Some(styles) = node.primary_styles() else {
@@ -522,7 +572,6 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         // Don't render things that are out of view
         let overflow = *node.scrollable_overflow();
-        let transform = self.node_transform(node, parent_style_transform);
         let screen_transform = Affine::translate(Vec2 {
             x: -self.initial_x,
             y: -self.initial_y,
@@ -570,8 +619,6 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         #[cfg(not(feature = "custom-widget"))]
         let custom_widget_scene = None;
 
-        // Apply CSS transform property (where transforms are 2d)
-
         let mut cx = self.element_cx(node, *node.final_layout(), transform, custom_widget_scene);
 
         // If this element clips its overflow it establishes a scrollport: narrow the clip
@@ -613,7 +660,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             None,
         );
 
-        // Use the viewport in scene coordinates so outlines, shadows and overflowing
+        // Use the visible area in scene coordinates so outlines, shadows and overflowing
         // descendants are not clipped to the element's border box.
         let blend = convert_blend_mode(effects.mix_blend_mode);
         let isolate = styles.get_box().isolation == Isolation::Isolate;
@@ -623,12 +670,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             blend,
             if isolate { 1.0 - f32::EPSILON } else { 1.0 },
             Affine::IDENTITY,
-            &Rect::new(
-                self.initial_x,
-                self.initial_y,
-                self.initial_x + self.width as f64,
-                self.initial_y + self.height as f64,
-            ),
+            &(clip_rect + Vec2::new(self.initial_x, self.initial_y)),
             None,
             None,
         );

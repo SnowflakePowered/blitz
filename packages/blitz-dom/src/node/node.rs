@@ -32,6 +32,7 @@ use style::stylesheets::UrlExtraData;
 use style::values::computed::CSSPixelLength;
 use style::values::computed::Display as StyloDisplay;
 use style::values::computed::Rotate;
+use style::values::generics::box_::Perspective;
 use style::values::generics::transform::{Scale, Translate};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style_dom::ElementState;
@@ -192,6 +193,7 @@ macro_rules! universal_accessors {
 universal_accessors! {
     stylo_element_data / stylo_element_data_mut: StyloData,
     transform / transform_mut: Option<Box<Affine>>,
+    projection / projection_mut: Option<Box<crate::Projection>>,
     display_constructed_as / display_constructed_as_mut: StyloDisplay,
     // The document node is styled/snapshotted like an element, so it also
     // carries these:
@@ -472,32 +474,78 @@ impl Node {
         }
     }
 
-    pub fn set_transform(&mut self, scale: f32) -> Option<Affine> {
-        let transform = self.primary_styles().and_then(|s| {
-            let size = self.final_layout().size;
-            let reference_box = Rect::new(
-                Point2D::new(CSSPixelLength::new(0.0), CSSPixelLength::new(0.0)),
-                Size2D::new(
-                    CSSPixelLength::new(size.width),
-                    CSSPixelLength::new(size.height),
-                ),
-            );
+    fn border_box_css(&self) -> Rect<CSSPixelLength, euclid::UnknownUnit> {
+        let size = self.final_layout().size;
+        Rect::new(
+            Point2D::new(CSSPixelLength::new(0.0), CSSPixelLength::new(0.0)),
+            Size2D::new(
+                CSSPixelLength::new(size.width),
+                CSSPixelLength::new(size.height),
+            ),
+        )
+    }
+
+    /// The parent's `perspective`, relative to this node's border box.
+    fn inherited_perspective(&self) -> Option<euclid::default::Transform3D<f64>> {
+        let parent = self.tree().get(self.parent?)?;
+        let perspective = crate::resolve_perspective(
+            parent.primary_styles()?.get_box(),
+            parent.border_box_css(),
+        )?;
+        let location = self.final_layout().location;
+        let (x, y) = (location.x as f64, location.y as f64);
+        Some(
+            perspective
+                .pre_translate(euclid::default::Vector3D::new(x, y, 0.0))
+                .then_translate(euclid::default::Vector3D::new(-x, -y, 0.0)),
+        )
+    }
+
+    pub fn set_transform(&mut self, scale: f32) {
+        let resolved = self.primary_styles().and_then(|styles| {
             // Resolve the transform in CSS pixels, then convert it to device-pixel space
             // (S * T * S^-1): translation components are scaled, linear components are not.
-            crate::resolve_2d_transform(s.get_box(), reference_box).map(|t| {
-                let scale = scale as f64;
-                let [m11, m12, m21, m22, m41, m42] = t.as_coeffs();
-                Affine::new([m11, m12, m21, m22, m41 * scale, m42 * scale])
-            })
+            let scale = scale as f64;
+            crate::resolve_transform(
+                styles.get_box(),
+                self.border_box_css(),
+                self.inherited_perspective(),
+            )
+            .map(|resolved| Affine::scale(scale) * resolved * Affine::scale(1.0 / scale))
         });
+        let transform = resolved.and_then(|resolved| resolved.as_affine());
+        let projection = resolved.filter(|_| transform.is_none());
 
-        let slot = self.transform_mut();
-        match (slot.as_deref_mut(), transform) {
-            (Some(existing), Some(new)) => *existing = new,
-            (None, Some(new)) => *slot = Some(Box::new(new)),
-            (_, None) => *slot = None,
+        *self.transform_mut() = transform.map(Box::new);
+        *self.projection_mut() = projection.map(Box::new);
+    }
+
+    /// Whether the transform properties move this node, in two or three dimensions.
+    pub fn is_transformed(&self) -> bool {
+        self.transform().is_some() || self.projection().is_some()
+    }
+
+    /// Bounding box of a rectangle of this node after its transform, in device pixels.
+    pub fn transform_rect_bbox(&self, rect: kurbo::Rect) -> kurbo::Rect {
+        if let Some(projection) = self.projection() {
+            return projection.project_rect_bbox(rect);
         }
-        transform
+        self.transform()
+            .as_deref()
+            .map_or(rect, |transform| transform.transform_rect_bbox(rect))
+    }
+
+    /// The point of this node seen at `point`, both in device pixels. `None` if this node is
+    /// not visible there.
+    pub fn untransform_point(&self, point: kurbo::Point) -> Option<kurbo::Point> {
+        if let Some(projection) = self.projection() {
+            return projection.inverse()?.project(point);
+        }
+        Some(
+            self.transform()
+                .as_deref()
+                .map_or(point, |transform| transform.inverse() * point),
+        )
     }
 
     pub fn pe_by_index(&self, index: usize) -> Option<NodeId> {
@@ -1435,6 +1483,7 @@ impl Node {
             || !matches!(box_style.rotate, Rotate::None)
             || !matches!(box_style.scale, Scale::None)
             || !matches!(box_style.translate, Translate::None)
+            || !matches!(box_style.perspective, Perspective::None)
         {
             return true;
         }
@@ -1535,8 +1584,9 @@ impl Node {
         let mut x = x - self.final_layout().location.x + self.scroll_offset().x as f32;
         let mut y = y - self.final_layout().location.y + self.scroll_offset().y as f32;
 
-        if let Some(t) = self.transform().as_deref() {
-            let p = t.inverse() * kurbo::Point::new(x as f64 * scale, y as f64 * scale);
+        if self.is_transformed() {
+            let p =
+                self.untransform_point(kurbo::Point::new(x as f64 * scale, y as f64 * scale))?;
             x = (p.x / scale) as f32;
             y = (p.y / scale) as f32;
         }

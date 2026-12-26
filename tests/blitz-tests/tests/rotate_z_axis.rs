@@ -4,8 +4,7 @@
 //! <https://drafts.csswg.org/css-transforms-2/#individual-transforms>
 //!
 //! Every axis form was dropped as 3d, so `rotate: z 90deg` did nothing while
-//! `rotate: 90deg` worked. Only an axis that leaves the plane needs the 3d
-//! support that is still missing.
+//! `rotate: 90deg` worked. An axis that leaves the plane is flattened back into it.
 
 use blitz_test_harness::Harness;
 
@@ -57,7 +56,8 @@ fn the_sign_of_the_axis_turns_the_rotation_around() {
 }
 
 #[test]
-fn a_rotation_leaving_the_plane_is_still_dropped() {
+fn a_quarter_turn_out_of_the_plane_is_seen_edge_on() {
     let harness = page();
-    assert_eq!(transform_coeffs(&harness, "#x"), None);
+    let [_, _, _, height, ..] = transform_coeffs(&harness, "#x").expect("rotate: x must apply");
+    assert!(height.abs() < 1e-9);
 }

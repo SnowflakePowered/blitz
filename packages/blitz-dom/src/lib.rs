@@ -51,6 +51,8 @@ mod iframe;
 /// Integration of taffy and the DOM.
 mod layout;
 mod mutator;
+/// Projection of elements transformed in three dimensions.
+mod projection;
 mod query_selector;
 mod resolve;
 /// Computation of resolved CSS property values (`getComputedStyle()`)
@@ -71,11 +73,12 @@ mod tree;
 mod url;
 
 pub use cssom::{CssRuleInfo, CssomError};
+pub use projection::Projection;
 pub use resolved_style::{
     css_property_is_supported, parse_transform_matrix, resolved_style_property_names,
 };
 pub use stylo_taffy::CopyStyleGetters;
-pub use stylo_to_kurbo::resolve_2d_transform;
+pub use stylo_to_kurbo::{resolve_perspective, resolve_transform};
 
 pub mod net;
 pub mod util;
