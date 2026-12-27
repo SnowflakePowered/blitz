@@ -81,6 +81,28 @@ fn dioxus_poll_dispatches_queued_focus_events() {
 }
 
 #[test]
+fn focus_events_after_reparenting_do_not_read_stale_layout() {
+    let mut harness = Harness::from_html(
+        r#"<html><body><div id="old"><button id="button">Move</button></div><div id="new"></div></body></html>"#,
+    );
+    let button = node_id(&harness, "#button");
+    let old = node_id(&harness, "#old");
+    let new = node_id(&harness, "#new");
+    let mut doc = harness.base_mut();
+    doc.mutate().append_children(new, &[button]);
+    doc.mutate().remove_and_drop_node(old);
+    doc.set_focus_to(button);
+
+    let handler = RecordingHandler::default();
+    EventDriver::new(&mut *doc, handler.clone()).flush_pending_events();
+    assert_eq!(doc.get_focussed_node_id(), Some(button));
+    assert_eq!(
+        *handler.0.borrow(),
+        [(button, "focus".into()), (button, "focusin".into())]
+    );
+}
+
+#[test]
 fn default_poll_dispatches_queued_events() {
     let mut harness = Harness::from_html(HTML);
     let a = node_id(&harness, "#a");

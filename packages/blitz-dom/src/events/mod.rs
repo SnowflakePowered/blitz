@@ -206,7 +206,6 @@ pub(crate) fn handle_dom_event(
 
     let target_node_id = event.target;
     let node = &mut doc.nodes[target_node_id];
-    let pos = node.absolute_position(0.0, 0.0);
 
     // Whether this event can move the caret/selection (or change the text) of a text input,
     // in which case we need to update the input's scroll offset afterwards.
@@ -224,7 +223,9 @@ pub(crate) fn handle_dom_event(
     };
 
     // Handle event forwarding for sub-document
-    if let Some(sub_doc) = node.subdoc_mut() {
+    if node.subdoc().is_some() {
+        let pos = node.absolute_position(0.0, 0.0);
+        let sub_doc = node.subdoc_mut().unwrap();
         let viewport_scroll = sub_doc.inner().viewport_scroll();
 
         let set_focus = matches!(
@@ -246,10 +247,16 @@ pub(crate) fn handle_dom_event(
 
     // Handle event forwarding for custom widget
     #[cfg(feature = "custom-widget")]
-    if let Some(widget_data) = node
-        .element_data_mut()
-        .and_then(|el| el.custom_widget_data_mut())
+    if node
+        .element_data()
+        .and_then(|el| el.custom_widget_data())
+        .is_some()
     {
+        let pos = node.absolute_position(0.0, 0.0);
+        let widget_data = node
+            .element_data_mut()
+            .and_then(|el| el.custom_widget_data_mut())
+            .unwrap();
         let set_focus = matches!(
             &event.data,
             DomEventData::PointerDown(_) | DomEventData::PointerUp(_)
